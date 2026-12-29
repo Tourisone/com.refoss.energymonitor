@@ -25,12 +25,18 @@ class EmChannelDevice extends Homey.Device {
     this._channelId  = this.getData().channelId;
     this._deviceMac  = this.getData().deviceMac || this.getData().mac;
     this._cumulativeMeters = {};
+    this._energyRole = this.getSetting('energy_role') || 'consumption';
+    this._productionCounter = this.getSetting('production_counter') || 'monthRetEnergy';
+    this._invertPower = this.getSetting('invert_power') === true;
     this._loggedFirstChannelUpdate = false;
     this._lastCostUnit = null;
     this._channelKey = `${String(this._deviceMac || '').toUpperCase()}:${this._channelId}`;
 
     const capabilities = typeof this.getCapabilities === 'function' ? this.getCapabilities() : [];
     this.log(`EmChannelDevice snapshot ${this._channelKey}: available=${this.getAvailable()} caps=${JSON.stringify(capabilities)}`);
+
+    // Apply the per-channel Homey Energy role before receiving measurements.
+    await this._applyEnergyRole();
 
     // Register with the app so the parent device's poll is routed here by channelId.
     // The parent calls app.dispatchChannelUpdate(mac, channelId, data) after every poll.
@@ -54,24 +60,36 @@ class EmChannelDevice extends Homey.Device {
     }
 
     const updates = [];
-    if (data.power          != null) updates.push(this._updateCapability('measure_power',          data.power));
+    if (data.power != null) {
+      // For a dedicated solarpanel device, Homey expects positive power while generating.
+      const power = this._invertPower ? -Number(data.power) : Number(data.power);
+      updates.push(this._updateCapability('measure_power', power));
+    }
     if (data.voltage        != null) updates.push(this._updateCapability('measure_voltage',        data.voltage));
     if (data.current        != null) updates.push(this._updateCapability('measure_current',        data.current));
     if (data.apparentPower  != null) updates.push(this._updateCapability('measure_apparent_power', data.apparentPower));
     if (data.pf             != null) updates.push(this._updateCapability('measure_power_factor',   data.pf));
 
-    if (data.monthEnergy != null) {
-      const cumulative = this._monthlyToCumulative(data.monthEnergy, 'imported', 'meter_power');
-      if (cumulative != null) updates.push(this._updateCapability('meter_power', cumulative));
-    }
-    if (data.monthRetEnergy != null) {
-      const cumulative = this._monthlyToCumulative(data.monthRetEnergy, 'exported', 'meter_power.exported');
-      if (cumulative != null) updates.push(this._updateCapability('meter_power.exported', cumulative));
+    if (this._energyRole === 'production') {
+      const rawProductionEnergy = data[this._productionCounter];
+      if (rawProductionEnergy != null) {
+        const cumulative = this._monthlyToCumulative(rawProductionEnergy, 'production', 'meter_power.exported');
+        if (cumulative != null) updates.push(this._updateCapability('meter_power.exported', cumulative));
+      }
+    } else {
+      if (data.monthEnergy != null) {
+        const cumulative = this._monthlyToCumulative(data.monthEnergy, 'imported', 'meter_power');
+        if (cumulative != null) updates.push(this._updateCapability('meter_power', cumulative));
+      }
+      if (data.monthRetEnergy != null) {
+        const cumulative = this._monthlyToCumulative(data.monthRetEnergy, 'exported', 'meter_power.exported');
+        if (cumulative != null) updates.push(this._updateCapability('meter_power.exported', cumulative));
+      }
     }
     if (data.weekEnergy != null) updates.push(this._updateCapability('meter_power_week', data.weekEnergy));
     if (data.dayEnergy  != null) updates.push(this._updateCapability('meter_power_day',  data.dayEnergy));
 
-    if (data.dayEnergy != null) {
+    if (data.dayEnergy != null && this._energyRole === 'consumption') {
       const price = this.homey.app.getElectricityPrice(this._deviceMac);
       if (price > 0) {
         const symbol = this.homey.app.getCurrencySymbol(this._deviceMac);
@@ -142,9 +160,37 @@ class EmChannelDevice extends Homey.Device {
     return Number(state.cumulative.toFixed(6));
   }
 
+  async _applyEnergyRole() {
+    if (this._energyRole === 'production') {
+      await this.setClass('solarpanel');
+      await this.setEnergy({
+        meterPowerExportedCapability: 'meter_power.exported',
+      });
+      this.log(`Channel ${this._channelKey} configured as solar production (counter=${this._productionCounter}, invertPower=${this._invertPower})`);
+      return;
+    }
+
+    await this.setClass('sensor');
+    await this.setEnergy({
+      cumulative: true,
+      cumulativeImportedCapability: 'meter_power',
+      cumulativeExportedCapability: 'meter_power.exported',
+    });
+    this.log(`Channel ${this._channelKey} configured as consumption`);
+  }
+
   async onSettings({ newSettings }) {
-    // No API to reinitialise — channel devices receive all data from parent dispatch.
-    // Settings changes (ip_address, poll_interval) are handled on the parent device.
+    const previousRole = this._energyRole;
+    if (newSettings.energy_role !== undefined) this._energyRole = newSettings.energy_role;
+    if (newSettings.production_counter !== undefined) this._productionCounter = newSettings.production_counter;
+    if (newSettings.invert_power !== undefined) this._invertPower = newSettings.invert_power === true;
+
+    if (this._energyRole !== previousRole) {
+      await this._applyEnergyRole();
+    } else if (newSettings.production_counter !== undefined) {
+      this.log(`Channel ${this._channelKey} production counter changed to ${this._productionCounter}`);
+    }
+    // The next parent update will apply the selected power direction and energy counter.
   }
 
   async onDeleted() {
