@@ -111,7 +111,7 @@
       "value": ""
     },
     {
-      "id": "energy_role",
+      "id": "power_role",
       "type": "dropdown",
       "label": { "en": "Energy Role" },
       "hint": { "en": "Choose whether this CT measures consumption or solar production." },

@@ -32,7 +32,7 @@ class EmChannelDevice extends Homey.Device {
       }
     }
 
-    this._energyRole = this.getSetting('energy_role') || 'consumption';
+    this._energyRole = this.getSetting('power_role') || 'consumption';
 
     const configuredCounter = this.getSetting('production_counter');
     this._productionCounter = ['monthEnergy', 'monthRetEnergy'].includes(configuredCounter)
@@ -301,8 +301,8 @@ class EmChannelDevice extends Homey.Device {
   async onSettings({ newSettings }) {
     const previousRole = this._energyRole;
 
-    if (newSettings.energy_role !== undefined) {
-      this._energyRole = newSettings.energy_role;
+    if (newSettings.power_role !== undefined) {
+      this._energyRole = newSettings.power_role;
     }
 
     if (
